@@ -1,4 +1,5 @@
 import { createClient } from "@/utils/supabase/client";
+import { deleteCloudinaryImageForUrl } from "@/utils/cloudinary/server";
 
 const supabase = createClient();
 
@@ -58,46 +59,17 @@ export const updateProjectImage = async (id, updateData) => {
 };
 
 export const deleteProjectImage = async (id) => {
-  // First, get the image details to extract file path for storage deletion
   const imageData = await getProjectImageById(id);
 
   if (!imageData) {
     throw new Error("Project image not found");
   }
 
-  // Extract file path from Supabase storage URL
   const imageUrl = imageData.image_url || imageData.url;
   if (imageUrl) {
-    try {
-      // Extract file path from Supabase URL
-      // Format: https://[project].supabase.co/storage/v1/object/public/[bucket]/[path]
-      const urlParts = imageUrl.split("/storage/v1/object/public/");
-      if (urlParts.length === 2) {
-        const bucketAndPath = urlParts[1];
-        const pathParts = bucketAndPath.split("/");
-        if (pathParts.length >= 2) {
-          const bucketName = pathParts[0];
-          const filePath = pathParts.slice(1).join("/");
-
-          // Delete file from storage
-          const { error: storageError } = await supabase.storage
-            .from(bucketName)
-            .remove([filePath]);
-
-          if (storageError) {
-            console.warn("Failed to delete file from storage:", storageError);
-            // Continue with database deletion even if storage deletion fails
-            // This prevents orphaned database records
-          }
-        }
-      }
-    } catch (storageError) {
-      console.warn("Error processing storage URL for deletion:", storageError);
-      // Continue with database deletion
-    }
+    await deleteCloudinaryImageForUrl(imageUrl);
   }
 
-  // Delete from database
   const { error } = await supabase.from("project_images").delete().eq("id", id);
 
   if (error) throw error;

@@ -1,10 +1,18 @@
 "use client";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
+import { getAuthHeaders } from "@/utils/api";
+import { uploadCloudinaryImage } from "@/utils/cloudinary/client";
+import {
+  resolveCloudinaryUrl,
+  resolveImageUrls,
+} from "@/utils/cloudinary/mapping";
 import { generateSlug } from "@/utils/slugGenerator";
-import { createClient } from "@/utils/supabase/client";
 
 export function useProjectData() {
+  const createdProjectRef = useRef(null);
+  const pendingCoverUploadRef = useRef(null);
+  const synchronizeGalleryImagesRef = useRef(null);
   const [projects, setProjects] = useState([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [projectsError, setProjectsError] = useState(null);
@@ -54,7 +62,9 @@ export function useProjectData() {
       const projectsArray = responseData?.data || responseData?.projects || [];
 
       // Ensure it's always an array
-      const safeProjects = Array.isArray(projectsArray) ? projectsArray : [];
+      const safeProjects = Array.isArray(projectsArray)
+        ? resolveImageUrls(projectsArray)
+        : [];
 
       // Process projects with proper date formatting
       const processedProjects = safeProjects.map((project) => ({
@@ -107,7 +117,7 @@ export function useProjectData() {
               existingGalleryImages = Array.isArray(galleryData)
                 ? galleryData.map((img, index) => ({
                     id: img.id,
-                    image_url: decodeURI(img.image_url), // Fix double-encoded URLs
+                    image_url: resolveCloudinaryUrl(decodeURI(img.image_url)),
                     caption: img.alt_text || "",
                     order: index,
                     action: "keep",
@@ -260,6 +270,8 @@ export function useProjectData() {
     setIsEditingProject(false);
     setCurrentProject(null);
     setProjectValidationErrors({});
+    createdProjectRef.current = null;
+    pendingCoverUploadRef.current = null;
   }, []);
 
   // Client-side validation for project form
@@ -342,7 +354,7 @@ export function useProjectData() {
             ? formData.categories
             : [],
           goals: Array.isArray(formData.goals) ? formData.goals : [],
-          image: formData.image || "",
+          image: currentProject?.image || "",
           status: formData.status || "draft",
           start_date: formData.start_date || "",
           location: formData.location || "",
@@ -355,11 +367,13 @@ export function useProjectData() {
           slug = base.replace(/\s+/g, "-") || generateSlug(canonical.title, []);
         }
 
-        // If updating an existing project
-        let projectId = currentProject?.id || null;
-        if (currentProject) {
-          // If editing French, update projects table canonical fields
-          if (editingLanguage === "fr") {
+        let projectId =
+          currentProject?.id || createdProjectRef.current?.id || null;
+        const retryingCreation =
+          !currentProject?.id && !!createdProjectRef.current?.id;
+
+        if (currentProject?.id || retryingCreation) {
+          if (editingLanguage === "fr" || retryingCreation) {
             const updatePayload = {
               ...sharedData,
               title: canonical.title,
@@ -369,6 +383,7 @@ export function useProjectData() {
               slug,
               updated_at: new Date().toISOString(),
             };
+            delete updatePayload.image;
 
             const response = await fetch(`/api/projects/${projectId}`, {
               method: "PUT",
@@ -385,6 +400,7 @@ export function useProjectData() {
           // Creating new project: always create canonical projects row using French data
           const createPayload = {
             ...sharedData,
+            image: "",
             title: canonical.title,
             excerpt: canonical.excerpt,
             content: canonical.content,
@@ -410,6 +426,62 @@ export function useProjectData() {
           projectId =
             respJson?.data?.id ||
             (Array.isArray(respJson?.data) ? respJson.data[0]?.id : null);
+          if (projectId) {
+            createdProjectRef.current = { id: projectId };
+          }
+        }
+
+        if (!projectId) {
+          throw new Error("Project was saved but no project ID was returned.");
+        }
+
+        if (formData.image_file) {
+          let pendingCover = pendingCoverUploadRef.current;
+          if (
+            !pendingCover ||
+            pendingCover.projectId !== projectId ||
+            pendingCover.file !== formData.image_file
+          ) {
+            const uploaded = await uploadCloudinaryImage(formData.image_file, {
+              bucket: "projects",
+              projectId,
+            });
+            pendingCover = {
+              projectId,
+              file: formData.image_file,
+              publicId: uploaded.public_id,
+              saved: false,
+            };
+            pendingCoverUploadRef.current = pendingCover;
+          }
+
+          if (!pendingCover.saved) {
+            const headers = await getAuthHeaders();
+            const response = await fetch(`/api/projects/${projectId}/image`, {
+              method: "PUT",
+              headers,
+              body: JSON.stringify({ public_id: pendingCover.publicId }),
+            });
+            if (!response.ok) {
+              const errorData = await response.json();
+              throw new Error(
+                errorData.error || "Failed to save the uploaded project cover.",
+              );
+            }
+            pendingCover.saved = true;
+          }
+        } else if (currentProject?.image && !formData.image) {
+          const headers = await getAuthHeaders();
+          const response = await fetch(`/api/projects/${projectId}/image`, {
+            method: "DELETE",
+            headers,
+          });
+          if (!response.ok) {
+            const errorData = await response.json();
+            throw new Error(
+              errorData.error || "Failed to remove project cover.",
+            );
+          }
         }
 
         // Upsert translations for English and Arabic only (French stays in projects table)
@@ -464,6 +536,11 @@ export function useProjectData() {
         // Synchronize gallery images after project is created/updated
         if (formData.gallery_images && formData.gallery_images.length > 0) {
           try {
+            const synchronizeGalleryImages =
+              synchronizeGalleryImagesRef.current;
+            if (!synchronizeGalleryImages) {
+              throw new Error("Gallery image synchronization is unavailable.");
+            }
             const galleryResult = await synchronizeGalleryImages(
               projectId,
               formData.gallery_images,
@@ -484,7 +561,7 @@ export function useProjectData() {
         }
 
         toast.success(
-          currentProject
+          currentProject?.id
             ? "Project updated successfully!"
             : "Project created successfully!",
         );
@@ -496,13 +573,7 @@ export function useProjectData() {
         throw error;
       }
     },
-    [
-      currentProject,
-      fetchProjects,
-      closeProjectForm,
-      validateProjectForm,
-      synchronizeGalleryImages,
-    ],
+    [currentProject, fetchProjects, closeProjectForm, validateProjectForm],
   );
 
   const handleDeleteProject = useCallback(
@@ -556,217 +627,170 @@ export function useProjectData() {
   }, []);
 
   // Gallery synchronization function with batch processing
-  const synchronizeGalleryImages = useCallback(
-    async (projectId, galleryImages, onProgress) => {
-      if (!projectId || !galleryImages || galleryImages.length === 0) {
-        return 0;
-      }
+  async function synchronizeGalleryImages(
+    projectId,
+    galleryImages,
+    onProgress,
+  ) {
+    if (!projectId || !galleryImages || galleryImages.length === 0) {
+      return 0;
+    }
 
-      const supabase = createClient();
-      const batchSize = 5; // Process 5 images at a time
-      const batches = chunkArray(galleryImages, batchSize);
-      let totalUpdated = 0;
-      let totalCreated = 0;
-      let totalDeleted = 0;
+    const batchSize = 5; // Process 5 images at a time
+    const batches = chunkArray(galleryImages, batchSize);
+    let totalUpdated = 0;
+    let totalCreated = 0;
+    let totalDeleted = 0;
 
-      for (const batch of batches) {
-        // Process batch in parallel
-        await Promise.all(
-          batch.map(async (image) => {
-            try {
-              if (image.action === "create") {
-                // Upload new file and create database record
-                if (!image.file) {
-                  console.error("Missing file for create action:", image);
-                  return;
-                }
-
-                // Upload image via server-side API for WebP conversion
-                const formData = new FormData();
-                formData.append("file", image.file);
-                formData.append("bucket", "projects");
-
-                const uploadPromise = fetch("/api/upload/project-image", {
-                  method: "POST",
-                  body: formData,
-                }).then(async (response) => {
-                  if (!response.ok) {
-                    const errorData = await response.json();
-                    throw new Error(errorData.error || "Upload failed");
-                  }
-                  const result = await response.json();
-                  return result.url;
-                });
-
-                const timeoutPromise = new Promise((_, reject) =>
-                  setTimeout(() => reject(new Error("Upload timeout")), 30000),
-                );
-
-                const publicUrl = await Promise.race([
-                  uploadPromise,
-                  timeoutPromise,
-                ]);
-
-                // Create database record with timeout
-                const createPromise = fetch("/api/project-images", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    project_id: projectId,
-                    image_url: publicUrl,
-                    alt_text: image.caption || null,
-                  }),
-                });
-
-                const createTimeout = new Promise((_, reject) =>
-                  setTimeout(() => reject(new Error("Create timeout")), 10000),
-                );
-
-                const createResponse = await Promise.race([
-                  createPromise,
-                  createTimeout,
-                ]);
-
-                if (!createResponse.ok) {
-                  // Clean up uploaded file if database insert fails
-                  await supabase.storage.from("projects").remove([filePath]);
-                  console.error("Failed to create gallery image record");
-                  return;
-                }
-
-                totalCreated++;
-              } else if (image.action === "keep") {
-                // Update existing record (caption changes only)
-                if (!image.id) {
-                  console.error("Missing ID for keep action:", image);
-                  return;
-                }
-
-                // Update with timeout protection
-                const updatePromise = fetch(`/api/project-images/${image.id}`, {
-                  method: "PUT",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    alt_text: image.caption || null,
-                  }),
-                });
-
-                const updateTimeout = new Promise((_, reject) =>
-                  setTimeout(() => reject(new Error("Update timeout")), 10000),
-                );
-
-                const updateResponse = await Promise.race([
-                  updatePromise,
-                  updateTimeout,
-                ]);
-
-                if (!updateResponse.ok) {
-                  console.error(
-                    "Failed to update gallery image:",
-                    image.id,
-                    await updateResponse.text(),
-                  );
-                  return;
-                }
-
-                totalUpdated++;
-              } else if (image.action === "delete") {
-                // Delete existing record and file
-                if (!image.id) {
-                  console.error("Missing ID for delete action:", image);
-                  return;
-                }
-
-                // Get image details first with timeout
-                const getPromise = fetch(`/api/project-images/${image.id}`);
-                const getTimeout = new Promise((_, reject) =>
-                  setTimeout(() => reject(new Error("Get timeout")), 5000),
-                );
-
-                const getResponse = await Promise.race([
-                  getPromise,
-                  getTimeout,
-                ]);
-
-                if (!getResponse.ok) {
-                  console.error(
-                    "Failed to get image details for deletion:",
-                    image.id,
-                  );
-                  return;
-                }
-
-                const imageData = await getResponse.json();
-
-                // Delete from database with timeout
-                const deletePromise = fetch(`/api/project-images/${image.id}`, {
-                  method: "DELETE",
-                });
-
-                const deleteTimeout = new Promise((_, reject) =>
-                  setTimeout(() => reject(new Error("Delete timeout")), 10000),
-                );
-
-                const deleteResponse = await Promise.race([
-                  deletePromise,
-                  deleteTimeout,
-                ]);
-
-                if (!deleteResponse.ok) {
-                  console.error(
-                    "Failed to delete gallery image record:",
-                    image.id,
-                  );
-                  return;
-                }
-
-                // Delete file from storage
-                if (imageData.image_url) {
-                  try {
-                    // Extract file path from Supabase URL
-                    const urlParts = imageData.image_url.split(
-                      "/storage/v1/object/public/projects/",
-                    );
-                    if (urlParts.length === 2) {
-                      const filePath = urlParts[1];
-                      await supabase.storage
-                        .from("projects")
-                        .remove([filePath]);
-                    }
-                  } catch (storageError) {
-                    console.warn(
-                      "Failed to delete file from storage:",
-                      storageError,
-                    );
-                  }
-                }
-
-                totalDeleted++;
+    for (const batch of batches) {
+      // Process batch in parallel
+      await Promise.all(
+        batch.map(async (image) => {
+          try {
+            if (image.action === "create") {
+              // Upload new file and create database record
+              if (!image.file) {
+                console.error("Missing file for create action:", image);
+                return;
               }
 
-              // Call progress callback
-              if (onProgress) {
-                onProgress(
-                  totalUpdated + totalCreated + totalDeleted,
-                  galleryImages.length,
+              const uploadPromise = uploadCloudinaryImage(image.file, {
+                bucket: "projects",
+                projectId,
+              });
+
+              const timeoutPromise = new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("Upload timeout")), 30000),
+              );
+
+              const uploaded = await Promise.race([
+                uploadPromise,
+                timeoutPromise,
+              ]);
+
+              // Create database record with timeout
+              const headers = await getAuthHeaders();
+              const createPromise = fetch("/api/project-images", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  project_id: projectId,
+                  public_id: uploaded.public_id,
+                  alt_text: image.caption || null,
+                }),
+              });
+
+              const createTimeout = new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("Create timeout")), 10000),
+              );
+
+              const createResponse = await Promise.race([
+                createPromise,
+                createTimeout,
+              ]);
+
+              if (!createResponse.ok) {
+                const errorData = await createResponse.json();
+                throw new Error(
+                  errorData.error || "Failed to create gallery image record.",
                 );
               }
-            } catch (error) {
-              console.error("Error processing gallery image:", image, error);
-              // Continue processing other images rather than failing completely
+
+              totalCreated++;
+            } else if (image.action === "keep") {
+              // Update existing record (caption changes only)
+              if (!image.id) {
+                console.error("Missing ID for keep action:", image);
+                return;
+              }
+
+              // Update with timeout protection
+              const headers = await getAuthHeaders();
+              const updatePromise = fetch(`/api/project-images/${image.id}`, {
+                method: "PUT",
+                headers,
+                body: JSON.stringify({
+                  alt_text: image.caption || null,
+                }),
+              });
+
+              const updateTimeout = new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("Update timeout")), 10000),
+              );
+
+              const updateResponse = await Promise.race([
+                updatePromise,
+                updateTimeout,
+              ]);
+
+              if (!updateResponse.ok) {
+                console.error(
+                  "Failed to update gallery image:",
+                  image.id,
+                  await updateResponse.text(),
+                );
+                throw new Error("Failed to update gallery image caption.");
+              }
+
+              totalUpdated++;
+            } else if (image.action === "delete") {
+              // Delete existing record and file
+              if (!image.id) {
+                console.error("Missing ID for delete action:", image);
+                return;
+              }
+
+              // Delete from database with timeout
+              const headers = await getAuthHeaders();
+              const deletePromise = fetch(`/api/project-images/${image.id}`, {
+                method: "DELETE",
+                headers,
+              });
+
+              const deleteTimeout = new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("Delete timeout")), 10000),
+              );
+
+              const deleteResponse = await Promise.race([
+                deletePromise,
+                deleteTimeout,
+              ]);
+
+              if (!deleteResponse.ok) {
+                console.error(
+                  "Failed to delete gallery image record:",
+                  image.id,
+                );
+                throw new Error("Failed to delete gallery image.");
+              }
+
+              totalDeleted++;
             }
-          }),
-        );
-      }
 
-      return {
-        updated: totalUpdated,
-        created: totalCreated,
-        deleted: totalDeleted,
-      };
-    },
-    [chunkArray],
-  );
+            // Call progress callback
+            if (onProgress) {
+              onProgress(
+                totalUpdated + totalCreated + totalDeleted,
+                galleryImages.length,
+              );
+            }
+          } catch (error) {
+            console.error("Error processing gallery image:", image, error);
+            toast.error(
+              `Gallery image operation failed: ${error.message || "Unknown error"}`,
+            );
+          }
+        }),
+      );
+    }
+
+    return {
+      updated: totalUpdated,
+      created: totalCreated,
+      deleted: totalDeleted,
+    };
+  }
+  synchronizeGalleryImagesRef.current = synchronizeGalleryImages;
 
   return {
     // State

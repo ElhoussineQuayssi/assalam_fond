@@ -36,7 +36,7 @@ export default function AboutPage() {
 
   const partners = [
     {
-      img: "https://hpymvpexiunftdgeobiw.supabase.co/storage/v1/object/public/Assalam/markaz_himaya.png",
+      img: "https://res.cloudinary.com/t89dprcd/image/upload/v1796899627/assalam/partners/markaz_himaya.png",
       names: {
         fr: "Centre Himaya",
         en: "Himaya Center",
@@ -44,7 +44,7 @@ export default function AboutPage() {
       },
     },
     {
-      img: "https://hpymvpexiunftdgeobiw.supabase.co/storage/v1/object/public/Assalam/mobadara.jpeg",
+      img: "https://res.cloudinary.com/t89dprcd/image/upload/v1796899628/assalam/partners/mobadara.jpg",
       names: {
         fr: "Initiative Nationale pour le Développement Humain",
         en: "National Initiative for Human Development",
@@ -52,7 +52,7 @@ export default function AboutPage() {
       },
     },
     {
-      img: "https://hpymvpexiunftdgeobiw.supabase.co/storage/v1/object/public/Assalam/niyabat_anfa.jpg",
+      img: "https://res.cloudinary.com/t89dprcd/image/upload/v1796899629/assalam/partners/niyabat_anfa.jpg",
       names: {
         fr: "Direction Provinciale du Ministère de l’Éducation Nationale – Casablanca-Anfa",
         en: "Provincial Directorate of the Ministry of National Education – Casablanca-Anfa",
@@ -60,7 +60,7 @@ export default function AboutPage() {
       },
     },
     {
-      img: "https://hpymvpexiunftdgeobiw.supabase.co/storage/v1/object/public/Assalam/ta3awon_lwatani.png",
+      img: "https://res.cloudinary.com/t89dprcd/image/upload/v1796899630/assalam/partners/ta3awon_lwatani.png",
       names: {
         fr: "Entraide Nationale",
         en: "National Mutual Aid",

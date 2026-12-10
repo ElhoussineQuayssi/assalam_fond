@@ -8,6 +8,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { resolveImageUrls } from "@/utils/cloudinary/mapping";
 import { createClient } from "@/utils/supabase/client";
 
 const AppDataContext = createContext();
@@ -31,10 +32,16 @@ export const AppDataProvider = ({ children, initialData = {} }) => {
   const { locale } = useParams();
 
   // Initialize state with server-provided data to prevent hydration mismatch
-  const [blogs, setBlogs] = useState(initialData.blogs || []);
-  const [projects, setProjects] = useState(initialData.projects || []);
+  const [blogs, setBlogs] = useState(() =>
+    resolveImageUrls(initialData.blogs || []),
+  );
+  const [projects, setProjects] = useState(() =>
+    resolveImageUrls(initialData.projects || []),
+  );
   const [siteConfig, setSiteConfig] = useState(initialData.siteConfig || null);
-  const [allProjectImages, setAllProjectImages] = useState(initialData.allProjectImages || []);
+  const [allProjectImages, setAllProjectImages] = useState(() =>
+    resolveImageUrls(initialData.allProjectImages || []),
+  );
   const [loading, setLoading] = useState(!initialData.blogs); // Only loading if no initial data
 
   const [selectedLanguage, setSelectedLanguage] = useState(() => {
@@ -157,13 +164,13 @@ export const AppDataProvider = ({ children, initialData = {} }) => {
       images: imagesData.filter((img) => img.project_id === project.id) || [],
     }));
 
-    setBlogs(blogsData);
-    setProjects(projectsWithImages);
+    setBlogs(resolveImageUrls(blogsData));
+    setProjects(resolveImageUrls(projectsWithImages));
     setSiteConfig(configData);
     setAllProjectImages(
       imagesData.map((img) => ({
         ...img,
-        image_url: img.image_url.replace(/^"|"$/g, ""),
+        image_url: resolveImageUrls(img.image_url.replace(/^"|"$/g, "")),
       })),
     );
 

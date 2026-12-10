@@ -98,7 +98,15 @@ export default function ProjectForm({
   const [errors, setErrors] = useState({});
   const [uploadingImage, setUploadingImage] = useState(false);
   const [imagePreview, setImagePreview] = useState("");
+  const [pendingImageFile, setPendingImageFile] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(
+    () => () => {
+      if (imagePreview.startsWith("blob:")) URL.revokeObjectURL(imagePreview);
+    },
+    [imagePreview],
+  );
 
   // Initialize translations and shared data when project changes
   useEffect(() => {
@@ -189,6 +197,8 @@ export default function ProjectForm({
       });
     }
     setErrors({});
+    setPendingImageFile(null);
+    setImagePreview("");
   }, [project]);
 
   // Auto-generate slug from French title (only for new projects)
@@ -302,31 +312,6 @@ export default function ProjectForm({
     );
   };
 
-  // Image upload functions
-  const uploadImageToSupabase = async (file) => {
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("bucket", "projects");
-
-      const response = await fetch("/api/upload/project-image", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || "Upload failed");
-      }
-
-      const result = await response.json();
-      return result.url;
-    } catch (error) {
-      console.error("Error uploading image:", error);
-      throw new Error(`Failed to upload image: ${error.message}`);
-    }
-  };
-
   const handleImageUpload = async (event) => {
     const file = event.target.files[0];
     if (!file) return;
@@ -346,21 +331,13 @@ export default function ProjectForm({
     setUploadingImage(true);
 
     try {
-      // Create preview
-      const previewUrl = URL.createObjectURL(file);
-      setImagePreview(previewUrl);
-
-      // Upload to Supabase
-      const imageUrl = await uploadImageToSupabase(file);
-
-      // Update shared data
-      handleSharedChange("image", imageUrl);
-
-      toast.success("Image uploaded successfully!");
+      setPendingImageFile(file);
+      setImagePreview(URL.createObjectURL(file));
+      handleSharedChange("image", "");
+      toast.success("Image selected. It will upload when you save the project.");
     } catch (error) {
-      console.error("Upload failed:", error);
-      toast.error(error.message || "Failed to upload image");
-      setImagePreview("");
+      console.error("Image preview failed:", error);
+      toast.error("Failed to prepare image preview.");
     } finally {
       setUploadingImage(false);
     }
@@ -370,6 +347,7 @@ export default function ProjectForm({
   };
 
   const removeImage = () => {
+    setPendingImageFile(null);
     handleSharedChange("image", "");
     setImagePreview("");
     toast.success("Image removed");
@@ -382,6 +360,7 @@ export default function ProjectForm({
       // Merge translations and shared data into the expected structure
       const formData = {
         ...sharedData,
+        image_file: pendingImageFile,
         translations,
       };
       await onSubmit(e, formData, currentLanguage);
@@ -862,10 +841,10 @@ export default function ProjectForm({
                       <Label>{FIELD_LABELS.fr.projectImage}</Label>
                       <div className="mt-2 space-y-4">
                         {/* Current Image Display */}
-                        {(project?.image || imagePreview) && (
+                        {(sharedData.image || imagePreview) && (
                           <div className="relative inline-block">
                             <img
-                              src={imagePreview || project.image}
+                              src={imagePreview || sharedData.image}
                               alt="Image du projet"
                               className="w-32 h-32 object-cover rounded-lg border border-gray-300"
                               onError={(e) => {
@@ -913,7 +892,7 @@ export default function ProjectForm({
                               ) : (
                                 <>
                                   <Upload className="h-4 w-4 mr-2" />
-                                  {project?.image
+                                  {sharedData.image
                                     ? "Changer l'image"
                                     : "Télécharger une image"}
                                 </>
@@ -922,9 +901,9 @@ export default function ProjectForm({
                           </div>
 
                           {/* Image URL Display (for debugging) */}
-                          {project?.image && (
+                          {sharedData.image && (
                             <div className="flex-1 text-xs text-gray-500 break-all">
-                              URL: {project.image}
+                              URL: {sharedData.image}
                             </div>
                           )}
                         </div>
@@ -934,8 +913,7 @@ export default function ProjectForm({
                           <p>Formats supportés : JPG, PNG, GIF, WebP</p>
                           <p>Taille maximale : 5 Mo</p>
                           <p>
-                            Les images seront téléchargées dans le bucket
-                            'projects' de Supabase
+                            L'image sera envoyée lors de l'enregistrement du projet
                           </p>
                         </div>
                       </div>

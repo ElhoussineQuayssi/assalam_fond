@@ -12,6 +12,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  uploadCloudinaryImage,
+  verifyBlogCloudinaryImage,
+} from "@/utils/cloudinary/client";
 
 if (typeof window !== "undefined") {
   import("gsap");
@@ -211,24 +215,10 @@ export default function BlogForm({
   );
 
   // Image upload functions
-  const uploadBlogImageToSupabase = async (file) => {
+  const uploadBlogImage = async (file) => {
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("bucket", "blogs");
-
-      const response = await fetch("/api/upload/project-image", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || "Upload failed");
-      }
-
-      const result = await response.json();
-      return result.url;
+      const uploaded = await uploadCloudinaryImage(file, { bucket: "blogs" });
+      return await verifyBlogCloudinaryImage(uploaded);
     } catch (error) {
       console.error("Error uploading image:", error);
       throw new Error(`Failed to upload image: ${error.message}`);
@@ -258,8 +248,8 @@ export default function BlogForm({
       const previewUrl = URL.createObjectURL(file);
       setImagePreview(previewUrl);
 
-      // Upload to Supabase
-      const imageUrl = await uploadBlogImageToSupabase(file);
+      // Upload directly to Cloudinary after the server authorizes it.
+      const imageUrl = await uploadBlogImage(file);
 
       // Update form data
       handleInputChange("image", imageUrl);
