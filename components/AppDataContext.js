@@ -9,7 +9,6 @@ import {
   useState,
 } from "react";
 import { resolveImageUrls } from "@/utils/cloudinary/mapping";
-import { createClient } from "@/utils/supabase/client";
 
 const AppDataContext = createContext();
 
@@ -28,7 +27,6 @@ const AppDataContext = createContext();
  */
 
 export const AppDataProvider = ({ children, initialData = {} }) => {
-  const supabase = createClient();
   const { locale } = useParams();
 
   // Initialize state with server-provided data to prevent hydration mismatch
@@ -55,130 +53,53 @@ export const AppDataProvider = ({ children, initialData = {} }) => {
 
   // 1. Fetching Function l-ga3 l-tables
   const fetchData = useCallback(async () => {
-    console.log("fetchData called at", new Date().toISOString());
     setLoading(true);
 
-    let blogsData = [];
-    let projectsData = [];
-    let configData = null;
-    let imagesData = [];
-
     try {
-      console.time("fetchBlogs");
-      const blogsRes = await fetch(
-        `/api/blog-posts?locale=${locale || ""}&limit=1000`,
-      );
-      const data = await blogsRes.json();
-      blogsData = data.blogs || [];
-      console.timeEnd("fetchBlogs");
-      console.log(`Fetched ${blogsData.length} blog posts`);
-      if (blogsData.length > 0) {
-        const totalComments = blogsData.reduce(
-          (sum, post) => sum + (post.comments?.length || 0),
-          0,
+      const responses = await Promise.all([
+        fetch(`/api/blog-posts?locale=${locale || ""}&limit=1000`),
+        fetch(`/api/projects?locale=${locale || ""}`),
+        fetch("/api/site-config"),
+        fetch("/api/project-images"),
+      ]);
+      const [blogsResponse, projectsResponse, configResponse, imagesResponse] =
+        await Promise.all(
+          responses.map(async (response) => {
+            const result = await response.json();
+            if (!response.ok) {
+              throw new Error(
+                result.error || `Request failed: ${response.status}`,
+              );
+            }
+            return result;
+          }),
         );
-        console.log(`Total comments across all posts: ${totalComments}`);
-      }
-    } catch (error) {
-      console.error("Error fetching blog_posts:", error);
-      console.error("Error details:", {
-        message: error.message,
-        name: error.name,
-        stack: error.stack,
-      });
+      const blogsData = blogsResponse.blogs || [];
+      const projectsData = projectsResponse.data?.projects || [];
+      const imagesData = imagesResponse || [];
+      const projectsWithImages = projectsData.map((project) => ({
+        ...project,
+        images: imagesData.filter((image) => image.project_id === project.id),
+      }));
+
+      setBlogs(resolveImageUrls(blogsData));
+      setProjects(resolveImageUrls(projectsWithImages));
+      setSiteConfig(configResponse);
+      setAllProjectImages(
+        imagesData.map((img) => ({
+          ...img,
+          image_url: resolveImageUrls(img.image_url.replace(/^"|"$/g, "")),
+        })),
+      );
+    } finally {
+      setLoading(false);
     }
-
-    try {
-      // Fetch projects
-      const { data: projectsList, error: projectsError } = await supabase
-        .from("projects")
-        .select("*")
-        .order("created_at", { ascending: false });
-
-      if (projectsError) throw projectsError;
-
-      projectsData = projectsList;
-
-      // If locale is specified, fetch and merge translations
-      if (locale) {
-        const { data: translationsData, error: translationsError } = await supabase
-          .from("project_translations")
-          .select("project_id, title, excerpt, content, lang")
-          .eq("lang", locale);
-
-        if (!translationsError && translationsData) {
-          // Create a map of project_id -> translation
-          const translationsMap = {};
-          translationsData.forEach((translation) => {
-            translationsMap[translation.project_id] = translation;
-          });
-
-          // Merge translations into projects
-          projectsData = projectsList.map((project) => {
-            const translation = translationsMap[project.id];
-            return {
-              ...project,
-              title: translation?.title || project.title,
-              description: translation?.excerpt || project.excerpt,
-              content: translation?.content || project.content,
-            };
-          });
-        }
-      }
-    } catch (error) {
-      console.error("Error fetching projects:", error);
-      console.error("Error details:", {
-        message: error.message,
-        name: error.name,
-        stack: error.stack,
-      });
-    }
-
-    try {
-      const configRes = await supabase.from("site_config").select("*").single();
-      configData = configRes.data || null;
-    } catch (error) {
-      console.error("Error fetching site_config:", error);
-      console.error("Error details:", {
-        message: error.message,
-        name: error.name,
-        stack: error.stack,
-      });
-    }
-
-    try {
-      const imagesRes = await supabase.from("project_images").select("*");
-      imagesData = imagesRes.data || [];
-    } catch (error) {
-      console.error("Error fetching project_images:", error);
-      console.error("Error details:", {
-        message: error.message,
-        name: error.name,
-        stack: error.stack,
-      });
-    }
-
-    // N-rtbo l-data: kola project n-zido lih tsawer dyalou
-    const projectsWithImages = projectsData.map((project) => ({
-      ...project,
-      images: imagesData.filter((img) => img.project_id === project.id) || [],
-    }));
-
-    setBlogs(resolveImageUrls(blogsData));
-    setProjects(resolveImageUrls(projectsWithImages));
-    setSiteConfig(configData);
-    setAllProjectImages(
-      imagesData.map((img) => ({
-        ...img,
-        image_url: resolveImageUrls(img.image_url.replace(/^"|"$/g, "")),
-      })),
-    );
-
-    setLoading(false);
-  }, [locale, supabase]);
+  }, [locale]);
 
   useEffect(() => {
-    fetchData();
+    fetchData().catch((error) =>
+      console.error("Unable to refresh application data:", error),
+    );
   }, [fetchData]);
 
   useEffect(() => {
@@ -193,28 +114,18 @@ export const AppDataProvider = ({ children, initialData = {} }) => {
   // 2. Add Comment (Table: comments)
   const addComment = async (commentData) => {
     try {
-      const { data, error } = await supabase
-        .from("comments")
-        .insert([commentData])
-        .select();
-      if (!error) {
-        // Update local state derya bach t-ban d l-user
-        setBlogs((prev) =>
-          prev.map((post) =>
-            post.id === commentData.post_id
-              ? { ...post, comments: [...(post.comments || []), data[0]] }
-              : post,
-          ),
-        );
+      const response = await fetch("/api/comments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(commentData),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Failed to submit comment");
       }
-      return { data, error };
+      return { data: [data], error: null };
     } catch (error) {
       console.error("Error adding comment:", error);
-      console.error("Error details:", {
-        message: error.message,
-        name: error.name,
-        stack: error.stack,
-      });
       return { data: null, error };
     }
   };
@@ -222,45 +133,49 @@ export const AppDataProvider = ({ children, initialData = {} }) => {
   // 3. Send Message (Table: messages)
   const sendMessage = async (messageData) => {
     try {
-      const { data, error } = await supabase
-        .from("messages")
-        .insert([messageData]);
-      return { data, error };
+      const response = await fetch("/api/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(messageData),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Failed to send message");
+      }
+      return { data, error: null };
     } catch (error) {
       console.error("Error sending message:", error);
-      console.error("Error details:", {
-        message: error.message,
-        name: error.name,
-        stack: error.stack,
-      });
       return { data: null, error };
     }
   };
 
   // Memoize the context value to prevent unnecessary re-renders
-  const contextValue = useMemo(() => ({
-    blogs,
-    projects,
-    siteConfig,
-    allProjectImages,
-    loading,
-    selectedLanguage,
-    setSelectedLanguage,
-    addComment,
-    sendMessage,
-    refreshData: fetchData,
-  }), [
-    blogs,
-    projects,
-    siteConfig,
-    allProjectImages,
-    loading,
-    selectedLanguage,
-    setSelectedLanguage,
-    addComment,
-    sendMessage,
-    fetchData,
-  ]);
+  const contextValue = useMemo(
+    () => ({
+      blogs,
+      projects,
+      siteConfig,
+      allProjectImages,
+      loading,
+      selectedLanguage,
+      setSelectedLanguage,
+      addComment,
+      sendMessage,
+      refreshData: fetchData,
+    }),
+    [
+      blogs,
+      projects,
+      siteConfig,
+      allProjectImages,
+      loading,
+      selectedLanguage,
+      setSelectedLanguage,
+      addComment,
+      sendMessage,
+      fetchData,
+    ],
+  );
 
   return (
     <AppDataContext.Provider value={contextValue}>

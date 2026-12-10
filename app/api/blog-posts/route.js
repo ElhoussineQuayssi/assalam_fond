@@ -3,6 +3,7 @@ import {
   createBlogPost,
   getAllBlogPosts,
 } from "@/controllers/blogPostsController";
+import { getAdminSession, requireAdminAuth } from "@/lib/auth";
 
 export async function GET(request) {
   try {
@@ -27,6 +28,7 @@ export async function GET(request) {
       locale,
     });
 
+    const admin = await getAdminSession();
     const data = await getAllBlogPosts({
       page,
       limit,
@@ -36,6 +38,8 @@ export async function GET(request) {
       sortBy,
       sortOrder,
       locale,
+      publishedOnly: !admin,
+      approvedCommentsOnly: !admin,
     });
 
     console.log("API returning data:", data);
@@ -48,6 +52,11 @@ export async function GET(request) {
 }
 
 export async function POST(request) {
+  const auth = await requireAdminAuth(request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const body = await request.json();
     const data = await createBlogPost(body);

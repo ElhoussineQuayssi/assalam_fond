@@ -4,6 +4,7 @@ import {
   getAllProjects,
   validateProjectData,
 } from "@/controllers/projectsController";
+import { getAdminSession, requireAdminAuth } from "@/lib/auth";
 
 // Standardized error response format
 const errorResponse = (message, status = 400, details = null) => {
@@ -35,7 +36,8 @@ export async function GET(request) {
     const { searchParams } = new URL(request.url);
     const locale = searchParams.get("locale") || "";
 
-    const data = await getAllProjects({ locale });
+    const admin = await getAdminSession();
+    const data = await getAllProjects({ locale, publishedOnly: !admin });
     return successResponse(data);
   } catch (error) {
     console.error("Error fetching projects:", error);
@@ -46,6 +48,11 @@ export async function GET(request) {
 }
 
 export async function POST(request) {
+  const auth = await requireAdminAuth(request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const formData = await request.json();
 

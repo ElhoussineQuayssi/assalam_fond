@@ -1,6 +1,4 @@
-import { createClient } from "@/utils/supabase/client";
-
-const supabase = createClient();
+import { getDatabase } from "@/lib/db";
 
 // Validate content block structure
 const validateContentBlock = (block) => {
@@ -194,53 +192,54 @@ export const validateProjectData = (data, options = {}) => {
   return errors;
 };
 
-export const getAllProjects = async (filters = {}) => {
-  const { locale } = filters;
+export const getAllProjects = async ({
+  locale,
+  publishedOnly = false,
+} = {}) => {
+  const sql = getDatabase();
+  const statusFilter = publishedOnly
+    ? sql`WHERE p.status = 'published'`
+    : sql``;
+  const translationJoin = locale
+    ? sql`LEFT JOIN project_translations pt
+          ON pt.project_id = p.id AND pt.lang = ${locale}`
+    : sql``;
+  const translationColumns = locale
+    ? sql`pt.title AS translation_title,
+          pt.excerpt AS translation_excerpt,
+          pt.content AS translation_content`
+    : sql`NULL::text AS translation_title,
+          NULL::text AS translation_excerpt,
+          NULL::jsonb AS translation_content`;
 
-  // First get all projects
-  const { data: projectsData, error: projectsError, count } = await supabase
-    .from("projects")
-    .select("*", { count: "exact" })
-    .order("created_at", { ascending: false });
+  const [countRow] = await sql`
+    SELECT count(*)::integer AS count
+    FROM projects p
+    ${statusFilter}
+  `;
+  const rows = await sql`
+    SELECT p.*, ${translationColumns}
+    FROM projects p
+    ${translationJoin}
+    ${statusFilter}
+    ORDER BY p.created_at DESC
+  `;
+  const projects = rows.map(
+    ({
+      translation_title,
+      translation_excerpt,
+      translation_content,
+      ...project
+    }) => ({
+      ...project,
+      title: translation_title || project.title,
+      excerpt: translation_excerpt || project.excerpt,
+      description: translation_excerpt || project.excerpt,
+      content: translation_content || project.content,
+    }),
+  );
 
-  if (projectsError) throw projectsError;
-
-  let projects = projectsData;
-
-  // If locale is specified, fetch and merge translations
-  if (locale) {
-    // Get translations for all projects in this locale
-    const { data: translationsData, error: translationsError } = await supabase
-      .from("project_translations")
-      .select("project_id, title, excerpt, content, lang")
-      .eq("lang", locale);
-
-    if (translationsError) {
-      console.warn("Error fetching translations:", translationsError);
-    } else {
-      // Create a map of project_id -> translation
-      const translationsMap = {};
-      translationsData.forEach((translation) => {
-        translationsMap[translation.project_id] = translation;
-      });
-
-      // Merge translations into projects
-      projects = projectsData.map((project) => {
-        const translation = translationsMap[project.id];
-        return {
-          ...project,
-          title: translation?.title || project.title,
-          description: translation?.excerpt || project.excerpt,
-          content: translation?.content || project.content,
-        };
-      });
-    }
-  }
-
-  return {
-    projects,
-    total: count,
-  };
+  return { projects, total: countRow.count };
 };
 
 export const createProject = async (projectData) => {
@@ -285,25 +284,40 @@ export const createProject = async (projectData) => {
   // Set default values
   projectData.status = projectData.status || "draft";
 
-  const { data, error } = await supabase
-    .from("projects")
-    .insert([projectData])
-    .select();
-
-  if (error) throw error;
-  return data[0];
+  const sql = getDatabase();
+  const [project] = await sql`
+    INSERT INTO projects (
+      title, excerpt, people_helped, content, slug, status, start_date,
+      location, categories, goals, image, created_at, updated_at
+    )
+    VALUES (
+      ${projectData.title},
+      ${projectData.excerpt || projectData.description},
+      ${projectData.people_helped || null},
+      ${JSON.stringify(projectData.content)}::jsonb,
+      ${projectData.slug},
+      ${projectData.status},
+      ${projectData.start_date || null},
+      ${projectData.location || null},
+      ${projectData.categories || []},
+      ${projectData.goals || []},
+      ${projectData.image || ""},
+      ${projectData.created_at || new Date().toISOString()},
+      ${projectData.updated_at || new Date().toISOString()}
+    )
+    RETURNING *
+  `;
+  return project;
 };
 
-export const getProjectById = async (id) => {
-  const { data, error } = await supabase
-    .from("projects")
-    .select("*")
-    .eq("id", id)
-    .single();
+export const getProjectById = async (id, { publishedOnly = false } = {}) => {
+  const sql = getDatabase();
+  const rows = publishedOnly
+    ? await sql`SELECT * FROM projects WHERE id = ${id} AND status = 'published' LIMIT 1`
+    : await sql`SELECT * FROM projects WHERE id = ${id} LIMIT 1`;
 
-  if (error) throw error;
-  if (!data) throw new Error("Project not found");
-  return data;
+  if (!rows[0]) throw new Error("Project not found");
+  return { ...rows[0], description: rows[0].excerpt };
 };
 
 export const updateProject = async (id, updateData) => {
@@ -345,19 +359,54 @@ export const updateProject = async (id, updateData) => {
     updateData.content = [];
   }
 
-  const { data, error } = await supabase
-    .from("projects")
-    .update(updateData)
-    .eq("id", id)
-    .select();
+  const allowedFields = new Set([
+    "title",
+    "excerpt",
+    "people_helped",
+    "content",
+    "slug",
+    "status",
+    "start_date",
+    "location",
+    "categories",
+    "goals",
+    "image",
+  ]);
+  const fields = Object.entries(updateData).filter(([field]) =>
+    allowedFields.has(field),
+  );
 
-  if (error) throw error;
-  if (!data || data.length === 0) throw new Error("Project not found");
-  return data[0];
+  if (fields.length === 0)
+    throw new Error("No supported project fields provided");
+
+  const parameters = [];
+  const assignments = fields.map(([field, value]) => {
+    const parameterValue =
+      field === "content"
+        ? JSON.stringify(value)
+        : field === "start_date" && !value
+          ? null
+          : value;
+    parameters.push(parameterValue);
+    const cast = field === "content" ? "::jsonb" : "";
+    return `"${field}" = $${parameters.length}${cast}`;
+  });
+  parameters.push(id);
+
+  const sql = getDatabase();
+  const rows = await sql.query(
+    `UPDATE projects
+     SET ${assignments.join(", ")}, updated_at = now()
+     WHERE id = $${parameters.length}
+     RETURNING *`,
+    parameters,
+  );
+
+  if (!rows[0]) throw new Error("Project not found");
+  return rows[0];
 };
 
 export const deleteProject = async (id) => {
-  const { error } = await supabase.from("projects").delete().eq("id", id);
-
-  if (error) throw error;
+  const sql = getDatabase();
+  await sql`DELETE FROM projects WHERE id = ${id}`;
 };

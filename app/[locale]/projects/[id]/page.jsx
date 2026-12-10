@@ -1,19 +1,12 @@
 import { getTranslations } from "next-intl/server";
-import { createClient } from "@/utils/supabase/client";
+import { getProjectById } from "@/controllers/projectsController";
 import ProjectDetailPage from "./ProjectDetailPage";
 
 export async function generateMetadata({ params }) {
   const { locale, id } = await params;
-  const supabase = createClient();
-
   try {
-    const { data: project, error } = await supabase
-      .from("projects")
-      .select("*")
-      .eq("id", id)
-      .single();
-
-    if (error || !project) {
+    const project = await getProjectById(id, { publishedOnly: true });
+    if (!project) {
       return {
         title: "Project Not Found",
         description: "The requested project could not be found.",

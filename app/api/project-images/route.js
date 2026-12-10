@@ -3,7 +3,7 @@ import {
   createProjectImage,
   getAllProjectImages,
 } from "@/controllers/projectImagesController";
-import { requireAdminAuth } from "@/lib/auth";
+import { getAdminSession, requireAdminAuth } from "@/lib/auth";
 import {
   CloudinaryOperationError,
   deleteCloudinaryAsset,
@@ -21,6 +21,7 @@ export async function GET(request) {
     const filters = {};
     if (project_id) filters.project_id = project_id;
     if (status) filters.status = status;
+    filters.publishedOnly = !(await getAdminSession());
 
     const data = await getAllProjectImages(filters);
     return NextResponse.json(data);

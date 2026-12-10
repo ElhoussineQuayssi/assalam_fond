@@ -4,18 +4,20 @@ import {
   getProjectImageById,
   updateProjectImage,
 } from "@/controllers/projectImagesController";
-import { requireAdminAuth } from "@/lib/auth";
 import {
   CloudinaryOperationError,
   getProjectAssetFolder,
   getProjectRecord,
   verifyUploadedAsset,
 } from "@/utils/cloudinary/server";
+import { getAdminSession, requireAdminAuth } from "@/lib/auth";
 
 export async function GET(_request, { params }) {
   try {
     const { id } = await params;
-    const data = await getProjectImageById(id);
+    const data = await getProjectImageById(id, {
+      publishedOnly: !(await getAdminSession()),
+    });
     return NextResponse.json(data);
   } catch (error) {
     const status = error.message === "Project image not found" ? 404 : 500;

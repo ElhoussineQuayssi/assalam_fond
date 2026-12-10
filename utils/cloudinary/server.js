@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { v2 as cloudinary } from "cloudinary";
-import { createClient } from "@/utils/supabase/client";
+import { getDatabase } from "@/lib/db";
 import { getCloudinaryPublicId, getMappedPublicId } from "./mapping";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -75,17 +75,14 @@ export async function getProjectRecord(projectId) {
     throw new CloudinaryOperationError("Project ID is required.");
   }
 
-  const { data, error } = await createClient()
-    .from("projects")
-    .select("id, slug, image")
-    .eq("id", projectId)
-    .single();
-
-  if (error || !data) {
+  const sql = getDatabase();
+  const projects =
+    await sql`SELECT id, slug, image FROM projects WHERE id = ${projectId} LIMIT 1`;
+  if (!projects[0]) {
     throw new CloudinaryOperationError("Project not found.", 404);
   }
 
-  return data;
+  return projects[0];
 }
 
 export async function getProjectAssetFolder(project) {

@@ -7,9 +7,7 @@ import {
   getProjectRecord,
   verifyUploadedAsset,
 } from "@/utils/cloudinary/server";
-import { createClient } from "@/utils/supabase/client";
-
-const supabase = createClient();
+import { getDatabase } from "@/lib/db";
 
 async function getProjectId(params) {
   const { id } = await params;
@@ -29,15 +27,15 @@ export async function PUT(request, { params }) {
     const project = await getProjectRecord(id);
     const assetFolder = await getProjectAssetFolder(project);
     const asset = await verifyUploadedAsset(body.public_id, assetFolder);
-    const { data, error } = await supabase
-      .from("projects")
-      .update({ image: asset.secure_url })
-      .eq("id", id)
-      .select("id, image")
-      .single();
-
-    if (error) throw error;
-    return NextResponse.json(data);
+    const sql = getDatabase();
+    const rows = await sql`
+      UPDATE projects
+      SET image = ${asset.secure_url}, updated_at = now()
+      WHERE id = ${id}
+      RETURNING id, image
+    `;
+    if (!rows[0]) throw new CloudinaryOperationError("Project not found.", 404);
+    return NextResponse.json(rows[0]);
   } catch (error) {
     console.error("Project cover save error:", error);
     const status =
@@ -62,12 +60,14 @@ export async function DELETE(request, { params }) {
       await deleteCloudinaryImageForUrl(project.image);
     }
 
-    const { error } = await supabase
-      .from("projects")
-      .update({ image: "" })
-      .eq("id", id);
-
-    if (error) throw error;
+    const sql = getDatabase();
+    const rows = await sql`
+      UPDATE projects
+      SET image = '', updated_at = now()
+      WHERE id = ${id}
+      RETURNING id
+    `;
+    if (!rows[0]) throw new CloudinaryOperationError("Project not found.", 404);
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error("Project cover deletion error:", error);

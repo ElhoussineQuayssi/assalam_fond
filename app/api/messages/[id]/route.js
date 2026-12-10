@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { deleteMessage, updateMessage } from "@/controllers/messagesController";
+import { requireAdminAuth } from "@/lib/auth";
 
 export async function PUT(request, { params }) {
+  const auth = await requireAdminAuth(request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const { id } = await params;
     const updateData = await request.json();
@@ -12,7 +18,12 @@ export async function PUT(request, { params }) {
   }
 }
 
-export async function DELETE(_request, { params }) {
+export async function DELETE(request, { params }) {
+  const auth = await requireAdminAuth(request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const { id } = await params;
     await deleteMessage(id);

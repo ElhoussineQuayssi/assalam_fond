@@ -2,9 +2,6 @@
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { authenticatedFetch } from "@/utils/api";
-import { createClient } from "@/utils/supabase/client";
-
-const supabase = createClient();
 
 export function useAdminData() {
   const [admins, setAdmins] = useState([]);
@@ -113,10 +110,10 @@ export function useAdminData() {
   // Initialize current user
   const initializeCurrentUser = useCallback(async () => {
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      setCurrentUser(user);
+      const response = await authenticatedFetch("/api/admin-session");
+      if (!response.ok) throw new Error("Failed to fetch current admin");
+      const { admin } = await response.json();
+      setCurrentUser(admin);
     } catch (error) {
       console.error("Error fetching current user:", error);
     }

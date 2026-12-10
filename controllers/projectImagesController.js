@@ -1,61 +1,85 @@
-import { createClient } from "@/utils/supabase/client";
+import { getDatabase } from "@/lib/db";
 import { deleteCloudinaryImageForUrl } from "@/utils/cloudinary/server";
 
-const supabase = createClient();
-
 export const getAllProjectImages = async (filters = {}) => {
-  let query = supabase.from("project_images").select("*");
+  const sql = getDatabase();
+  const projectFilter = filters.project_id
+    ? sql`AND pi.project_id = ${filters.project_id}`
+    : sql``;
+  const statusFilter = filters.status
+    ? sql`AND pi.status = ${filters.status}`
+    : sql``;
+  const visibilityJoin = filters.publishedOnly
+    ? sql`JOIN projects p ON p.id = pi.project_id AND p.status = 'published'`
+    : sql``;
 
-  // Apply filters if provided
-  if (filters.project_id) {
-    query = query.eq("project_id", filters.project_id);
-  }
-
-  if (filters.status) {
-    query = query.eq("status", filters.status);
-  }
-
-  // Order by created_at descending (newest first)
-  query = query.order("created_at", { ascending: false });
-
-  const { data, error } = await query;
-
-  if (error) throw error;
-  return data;
+  return sql`
+    SELECT pi.*
+    FROM project_images pi
+    ${visibilityJoin}
+    WHERE true ${projectFilter} ${statusFilter}
+    ORDER BY pi.created_at DESC
+  `;
 };
 
 export const createProjectImage = async (imageData) => {
-  const { data, error } = await supabase
-    .from("project_images")
-    .insert([imageData])
-    .select();
-
-  if (error) throw error;
-  return data[0];
+  const sql = getDatabase();
+  const [image] = await sql`
+    INSERT INTO project_images (project_id, image_url, alt_text, status)
+    VALUES (
+      ${imageData.project_id},
+      ${imageData.image_url},
+      ${imageData.alt_text || null},
+      ${imageData.status || null}
+    )
+    RETURNING *
+  `;
+  return image;
 };
 
-export const getProjectImageById = async (id) => {
-  const { data, error } = await supabase
-    .from("project_images")
-    .select("*")
-    .eq("id", id)
-    .single();
-
-  if (error) throw error;
-  if (!data) throw new Error("Project image not found");
-  return data;
+export const getProjectImageById = async (
+  id,
+  { publishedOnly = false } = {},
+) => {
+  const sql = getDatabase();
+  const images = publishedOnly
+    ? await sql`
+        SELECT pi.*
+        FROM project_images pi
+        JOIN projects p ON p.id = pi.project_id AND p.status = 'published'
+        WHERE pi.id = ${id}
+        LIMIT 1
+      `
+    : await sql`SELECT * FROM project_images WHERE id = ${id} LIMIT 1`;
+  if (!images[0]) throw new Error("Project image not found");
+  return images[0];
 };
 
 export const updateProjectImage = async (id, updateData) => {
-  const { data, error } = await supabase
-    .from("project_images")
-    .update(updateData)
-    .eq("id", id)
-    .select();
+  const allowedFields = new Set(["image_url", "alt_text", "status"]);
+  const fields = Object.entries(updateData).filter(([field]) =>
+    allowedFields.has(field),
+  );
+  if (fields.length === 0) {
+    throw new Error("No supported project image fields provided");
+  }
 
-  if (error) throw error;
-  if (!data || data.length === 0) throw new Error("Project image not found");
-  return data[0];
+  const parameters = [];
+  const assignments = fields.map(([field, value]) => {
+    parameters.push(value);
+    return `"${field}" = $${parameters.length}`;
+  });
+  parameters.push(id);
+  const sql = getDatabase();
+  const images = await sql.query(
+    `UPDATE project_images
+     SET ${assignments.join(", ")}
+     WHERE id = $${parameters.length}
+     RETURNING *`,
+    parameters,
+  );
+  if (!images[0]) throw new Error("Project image not found");
+  return images[0];
 };
 
 export const deleteProjectImage = async (id) => {
@@ -70,9 +94,8 @@ export const deleteProjectImage = async (id) => {
     await deleteCloudinaryImageForUrl(imageUrl);
   }
 
-  const { error } = await supabase.from("project_images").delete().eq("id", id);
-
-  if (error) throw error;
+  const sql = getDatabase();
+  await sql`DELETE FROM project_images WHERE id = ${id}`;
 
   return { success: true, message: "Project image deleted successfully" };
 };

@@ -1,192 +1,148 @@
-import { createClient } from "@/utils/supabase/client";
+import { getDatabase } from "@/lib/db";
 
-const supabase = createClient();
+const formatTimeAgo = (dateString) => {
+  const diffInMs = Date.now() - new Date(dateString).getTime();
+  const diffInMinutes = Math.floor(diffInMs / 60000);
+  const diffInHours = Math.floor(diffInMs / 3600000);
+  const diffInDays = Math.floor(diffInMs / 86400000);
+  if (diffInMinutes < 60) {
+    return `${diffInMinutes} minute${diffInMinutes !== 1 ? "s" : ""} ago`;
+  }
+  if (diffInHours < 24) {
+    return `${diffInHours} hour${diffInHours !== 1 ? "s" : ""} ago`;
+  }
+  return `${diffInDays} day${diffInDays !== 1 ? "s" : ""} ago`;
+};
 
 export const getDashboardMetrics = async () => {
-  try {
-    // Get total counts for all entities
-    const [
-      projectsResult,
-      blogPostsResult,
-      commentsResult,
-      messagesResult,
-      adminsResult,
-      projectImagesResult,
-    ] = await Promise.all([
-      supabase.from("projects").select("*", { count: "exact", head: true }),
-      supabase.from("blog_posts").select("*", { count: "exact", head: true }),
-      supabase.from("comments").select("*", { count: "exact", head: true }),
-      supabase.from("messages").select("*", { count: "exact", head: true }),
-      supabase.from("admins").select("*", { count: "exact", head: true }),
-      supabase
-        .from("project_images")
-        .select("*", { count: "exact", head: true }),
+  const sql = getDatabase();
+  const [counts] = await sql`
+    SELECT
+      (SELECT count(*)::integer FROM projects) AS projects,
+      (SELECT count(*)::integer FROM blog_posts) AS blog_posts,
+      (SELECT count(*)::integer FROM comments) AS comments,
+      (SELECT count(*)::integer FROM messages) AS messages,
+      (SELECT count(*)::integer FROM admins) AS admins,
+      (SELECT count(*)::integer FROM project_images) AS project_images
+  `;
+  const sevenDaysAgo = new Date();
+  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+  const [recentProjects, recentBlogPosts, recentComments, recentMessages] =
+    await Promise.all([
+      sql`
+        SELECT id, title, created_at FROM projects
+        WHERE created_at >= ${sevenDaysAgo}
+        ORDER BY created_at DESC LIMIT 5
+      `,
+      sql`
+        SELECT id, title, created_at FROM blog_posts
+        WHERE created_at >= ${sevenDaysAgo}
+        ORDER BY created_at DESC LIMIT 5
+      `,
+      sql`
+        SELECT id, name AS author_name, created_at, post_id FROM comments
+        WHERE created_at >= ${sevenDaysAgo}
+        ORDER BY created_at DESC LIMIT 5
+      `,
+      sql`
+        SELECT id, name, email, created_at FROM messages
+        WHERE created_at >= ${sevenDaysAgo}
+        ORDER BY created_at DESC LIMIT 5
+      `,
     ]);
 
-    // Get recent activities (last 7 days)
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+  const dailyActivity = [];
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const date = new Date();
+    date.setDate(date.getDate() - offset);
+    const startOfDay = new Date(date);
+    startOfDay.setHours(0, 0, 0, 0);
+    const endOfDay = new Date(date);
+    endOfDay.setHours(23, 59, 59, 999);
+    const dayCounts = await getDayCounts(sql, startOfDay, endOfDay);
+    dailyActivity.push({
+      date: date.toISOString().split("T")[0],
+      projects: dayCounts.projects,
+      blogPosts: dayCounts.blog_posts,
+      comments: dayCounts.comments,
+      messages: dayCounts.messages,
+    });
+  }
 
-    const [recentProjects, recentBlogPosts, recentComments, recentMessages] =
-      await Promise.all([
-        supabase
-          .from("projects")
-          .select("id, title, created_at, updated_at")
-          .gte("created_at", sevenDaysAgo.toISOString())
-          .order("created_at", { ascending: false })
-          .limit(5),
-        supabase
-          .from("blog_posts")
-          .select("id, title, created_at, updated_at")
-          .gte("created_at", sevenDaysAgo.toISOString())
-          .order("created_at", { ascending: false })
-          .limit(5),
-        supabase
-          .from("comments")
-          .select("id, author_name, created_at, blog_post_id")
-          .gte("created_at", sevenDaysAgo.toISOString())
-          .order("created_at", { ascending: false })
-          .limit(5),
-        supabase
-          .from("messages")
-          .select("id, name, email, created_at")
-          .gte("created_at", sevenDaysAgo.toISOString())
-          .order("created_at", { ascending: false })
-          .limit(5),
-      ]);
-
-    // Calculate daily activity for the last 7 days
-    const dailyActivity = [];
-    for (let i = 6; i >= 0; i--) {
-      const date = new Date();
-      date.setDate(date.getDate() - i);
-      const startOfDay = new Date(date);
-      startOfDay.setHours(0, 0, 0, 0);
-      const endOfDay = new Date(date);
-      endOfDay.setHours(23, 59, 59, 999);
-
-      const [dayProjects, dayBlogPosts, dayComments, dayMessages] =
-        await Promise.all([
-          supabase
-            .from("projects")
-            .select("*", { count: "exact", head: true })
-            .gte("created_at", startOfDay.toISOString())
-            .lte("created_at", endOfDay.toISOString()),
-          supabase
-            .from("blog_posts")
-            .select("*", { count: "exact", head: true })
-            .gte("created_at", startOfDay.toISOString())
-            .lte("created_at", endOfDay.toISOString()),
-          supabase
-            .from("comments")
-            .select("*", { count: "exact", head: true })
-            .gte("created_at", startOfDay.toISOString())
-            .lte("created_at", endOfDay.toISOString()),
-          supabase
-            .from("messages")
-            .select("*", { count: "exact", head: true })
-            .gte("created_at", startOfDay.toISOString())
-            .lte("created_at", endOfDay.toISOString()),
-        ]);
-
-      dailyActivity.push({
-        date: date.toISOString().split("T")[0],
-        projects: dayProjects.count || 0,
-        blogPosts: dayBlogPosts.count || 0,
-        comments: dayComments.count || 0,
-        messages: dayMessages.count || 0,
-      });
-    }
-
-    // Prepare recent activities for display
-    const projectActivities = (recentProjects.data || []).map((project) => ({
+  const activities = [
+    ...recentProjects.map((project) => ({
       id: project.id,
       activity: `New project created: ${project.title}`,
       user: "Admin",
       time: formatTimeAgo(project.created_at),
+      timestamp: project.created_at,
       status: "Success",
       type: "project",
-    }));
-
-    const blogActivities = (recentBlogPosts.data || []).map((post) => ({
+    })),
+    ...recentBlogPosts.map((post) => ({
       id: post.id,
       activity: `Blog post published: ${post.title}`,
       user: "Admin",
       time: formatTimeAgo(post.created_at),
+      timestamp: post.created_at,
       status: "Success",
       type: "blog",
-    }));
-
-    const commentActivities = (recentComments.data || []).map((comment) => ({
+    })),
+    ...recentComments.map((comment) => ({
       id: comment.id,
       activity: `New comment from ${comment.author_name}`,
       user: comment.author_name,
       time: formatTimeAgo(comment.created_at),
+      timestamp: comment.created_at,
       status: "Review",
       type: "comment",
-    }));
-
-    const messageActivities = (recentMessages.data || []).map((message) => ({
+    })),
+    ...recentMessages.map((message) => ({
       id: message.id,
       activity: `Contact message from ${message.name}`,
       user: message.name,
       time: formatTimeAgo(message.created_at),
+      timestamp: message.created_at,
       status: "Pending",
       type: "message",
-    }));
+    })),
+  ];
+  const recentActivities = activities
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+    .slice(0, 10)
+    .map(({ timestamp, ...activity }) => activity);
 
-    const recentActivities = [
-      ...projectActivities,
-      ...blogActivities,
-      ...commentActivities,
-      ...messageActivities,
-    ]
-      .sort((a, b) => new Date(b.time) - new Date(a.time))
-      .slice(0, 10);
-
-    return {
-      counts: {
-        totalProjects: projectsResult.count || 0,
-        totalBlogPosts: blogPostsResult.count || 0,
-        totalComments: commentsResult.count || 0,
-        totalMessages: messagesResult.count || 0,
-        totalAdmins: adminsResult.count || 0,
-        totalProjectImages: projectImagesResult.count || 0,
-      },
-      recentActivities,
-      dailyActivity,
-      summary: {
-        totalItems:
-          (projectsResult.count || 0) +
-          (blogPostsResult.count || 0) +
-          (commentsResult.count || 0) +
-          (messagesResult.count || 0),
-        activeContent:
-          (projectsResult.count || 0) + (blogPostsResult.count || 0),
-        userInteractions:
-          (commentsResult.count || 0) + (messagesResult.count || 0),
-      },
-    };
-  } catch (error) {
-    console.error("Error fetching dashboard metrics:", error);
-    throw error;
-  }
+  return {
+    counts: {
+      totalProjects: counts.projects,
+      totalBlogPosts: counts.blog_posts,
+      totalComments: counts.comments,
+      totalMessages: counts.messages,
+      totalAdmins: counts.admins,
+      totalProjectImages: counts.project_images,
+    },
+    recentActivities,
+    dailyActivity,
+    summary: {
+      totalItems:
+        counts.projects + counts.blog_posts + counts.comments + counts.messages,
+      activeContent: counts.projects + counts.blog_posts,
+      userInteractions: counts.comments + counts.messages,
+    },
+  };
 };
 
-// Helper function to format time ago
-const formatTimeAgo = (dateString) => {
-  const now = new Date();
-  const date = new Date(dateString);
-  const diffInMs = now - date;
-  const diffInMinutes = Math.floor(diffInMs / (1000 * 60));
-  const diffInHours = Math.floor(diffInMs / (1000 * 60 * 60));
-  const diffInDays = Math.floor(diffInMs / (1000 * 60 * 60 * 24));
-
-  if (diffInMinutes < 60) {
-    return `${diffInMinutes} minute${diffInMinutes !== 1 ? "s" : ""} ago`;
-  } else if (diffInHours < 24) {
-    return `${diffInHours} hour${diffInHours !== 1 ? "s" : ""} ago`;
-  } else {
-    return `${diffInDays} day${diffInDays !== 1 ? "s" : ""} ago`;
-  }
+const getDayCounts = async (sql, start, end) => {
+  const [counts] = await sql`
+    SELECT
+      (SELECT count(*)::integer FROM projects
+       WHERE created_at >= ${start} AND created_at <= ${end}) AS projects,
+      (SELECT count(*)::integer FROM blog_posts
+       WHERE created_at >= ${start} AND created_at <= ${end}) AS blog_posts,
+      (SELECT count(*)::integer FROM comments
+       WHERE created_at >= ${start} AND created_at <= ${end}) AS comments,
+      (SELECT count(*)::integer FROM messages
+       WHERE created_at >= ${start} AND created_at <= ${end}) AS messages
+  `;
+  return counts;
 };
