@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
 import {
+  deleteProject,
+  getProjectById,
   updateProject,
   validateProjectData,
 } from "@/controllers/projectsController";
-import { createClient } from "@/utils/supabase/client";
-
-const supabase = createClient();
+import { getAdminSession, requireAdminAuth } from "@/lib/auth";
 
 // Standardized error response format
 const errorResponse = (message, status = 400, details = null) => {
@@ -41,25 +41,26 @@ export async function GET(_request, { params }) {
       return errorResponse("Project ID is required", 400);
     }
 
-    const { data, error } = await supabase
-      .from("projects")
-      .select("*")
-      .eq("id", id)
-      .single();
-
-    if (error) {
-      console.error("Supabase error:", error);
-      return errorResponse("Project not found", 404);
-    }
-
+    const admin = await getAdminSession();
+    const data = await getProjectById(id, { publishedOnly: !admin });
     return NextResponse.json({ success: true, data });
   } catch (error) {
     console.error("Server error:", error);
-    return errorResponse("Internal server error", 500);
+    return errorResponse(
+      error.message === "Project not found"
+        ? "Project not found"
+        : "Internal server error",
+      error.message === "Project not found" ? 404 : 500,
+    );
   }
 }
 
 export async function PUT(request, { params }) {
+  const auth = await requireAdminAuth(request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     // Await params Promise (Next.js 13+ requirement)
     const { id } = await params;
@@ -120,6 +121,11 @@ export async function PUT(request, { params }) {
 }
 
 export async function DELETE(_request, { params }) {
+  const auth = await requireAdminAuth(_request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     // Await params Promise (Next.js 13+ requirement)
     const { id } = await params;
@@ -128,12 +134,7 @@ export async function DELETE(_request, { params }) {
       return errorResponse("Project ID is required", 400);
     }
 
-    const { error } = await supabase.from("projects").delete().eq("id", id);
-
-    if (error) {
-      console.error("Supabase error:", error);
-      return errorResponse("Failed to delete project", 500);
-    }
+    await deleteProject(id);
 
     return NextResponse.json({
       success: true,

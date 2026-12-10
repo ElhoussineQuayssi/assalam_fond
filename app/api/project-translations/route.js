@@ -1,77 +1,64 @@
 import { NextResponse } from "next/server";
-import { createAdminClient, createClient } from "@/utils/supabase/client";
+import { getDatabase } from "@/lib/db";
+import { getAdminSession, requireAdminAuth } from "@/lib/auth";
 
-const anonClient = createClient();
-const adminClient = createAdminClient();
-
-const errorResponse = (message, status = 400, details = null) => {
-  const response = {
-    success: false,
-    error: message,
-    timestamp: new Date().toISOString(),
-  };
-  if (details) {
-    response.details = details;
-  }
-  return NextResponse.json(response, { status });
-};
-
-const successResponse = (data, status = 200) => {
-  return NextResponse.json(
+const errorResponse = (message, status = 400, details = null) =>
+  NextResponse.json(
     {
-      success: true,
-      data: data,
+      success: false,
+      error: message,
+      ...(details && { details }),
       timestamp: new Date().toISOString(),
     },
     { status },
   );
-};
+
+const successResponse = (data) =>
+  NextResponse.json({
+    success: true,
+    data,
+    timestamp: new Date().toISOString(),
+  });
 
 export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
-    const project_id = searchParams.get("project_id");
+    const projectId = searchParams.get("project_id");
     const lang = searchParams.get("lang");
+    if (!projectId) return errorResponse("project_id query param is required");
 
-    if (!project_id) {
-      return errorResponse("project_id query param is required", 400);
-    }
+    const admin = await getAdminSession();
+    const sql = getDatabase();
+    const translations = admin
+      ? await sql`
+          SELECT pt.*
+          FROM project_translations pt
+          WHERE pt.project_id = ${projectId}
+            ${lang ? sql`AND pt.lang = ${lang}` : sql``}
+        `
+      : await sql`
+          SELECT pt.*
+          FROM project_translations pt
+          JOIN projects p ON p.id = pt.project_id
+          WHERE pt.project_id = ${projectId}
+            AND p.status = 'published'
+            ${lang ? sql`AND pt.lang = ${lang}` : sql``}
+        `;
 
-    let query = anonClient
-      .from("project_translations")
-      .select("*")
-      .eq("project_id", project_id);
-
-    // If lang is specified, fetch single translation, otherwise fetch all for project
-    if (lang) {
-      query = query.eq("lang", lang).single();
-    }
-
-    const { data, error } = await query;
-
-    if (error && error.code !== "PGRST116") {
-      console.error("Supabase error:", error);
-      return errorResponse(
-        "Failed to fetch translation",
-        500,
-        error.message || "Database error",
-      );
-    }
-
-    // Return array if fetching all translations, single object if fetching specific lang
-    return successResponse(
-      lang ? data || null : Array.isArray(data) ? data : [],
-    );
-  } catch (err) {
-    console.error("Server error:", err);
-    return errorResponse("Internal server error", 500, err.message);
+    return successResponse(lang ? translations[0] || null : translations);
+  } catch (error) {
+    console.error("Project translations query failed:", error);
+    return errorResponse("Failed to fetch translation", 500, error.message);
   }
 }
 
 export async function POST(request) {
+  const auth = await requireAdminAuth(request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
-    const body = await request.json();
-    console.log("Received translation payload:", body);
     const {
       project_id,
       lang,
@@ -81,50 +68,43 @@ export async function POST(request) {
       content,
       slug,
       metadata,
-    } = body;
-
+    } = await request.json();
     if (!project_id || !lang) {
-      return errorResponse("project_id and lang are required in body", 400);
+      return errorResponse("project_id and lang are required in body");
     }
 
-    const payload = {
-      project_id,
-      lang,
-      title: title || null,
-      excerpt: excerpt || null,
-      people_helped: people_helped || null,
-      content: content || null,
-      slug: slug || null,
-      metadata: metadata || {},
-      updated_at: new Date().toISOString(),
-    };
-
-    // Use admin client for writes
-    const { data, error } = await adminClient
-      .from("project_translations")
-      .upsert(payload, { onConflict: ["project_id", "lang"] })
-      .select();
-
-    if (error) {
-      console.error("Supabase upsert error:", error);
-      // handle unique slug violation explicitly
-      if (error.code === "23505" || error.message?.includes("duplicate key")) {
-        return errorResponse(
-          "Slug already in use",
-          409,
-          error.message || "Duplicate slug error",
-        );
-      }
-      return errorResponse(
-        "Failed to upsert translation",
-        500,
-        error.message || "Database upsert error",
-      );
+    const sql = getDatabase();
+    const rows = await sql`
+      INSERT INTO project_translations (
+        project_id, lang, title, excerpt, people_helped, content, slug, metadata
+      )
+      VALUES (
+        ${project_id},
+        ${lang},
+        ${title || null},
+        ${excerpt || null},
+        ${people_helped || null},
+        ${content == null ? null : JSON.stringify(content)}::jsonb,
+        ${slug || null},
+        ${JSON.stringify(metadata || {})}::jsonb
+      )
+      ON CONFLICT (project_id, lang)
+      DO UPDATE SET
+        title = EXCLUDED.title,
+        excerpt = EXCLUDED.excerpt,
+        people_helped = EXCLUDED.people_helped,
+        content = EXCLUDED.content,
+        slug = EXCLUDED.slug,
+        metadata = EXCLUDED.metadata,
+        updated_at = now()
+      RETURNING *
+    `;
+    return successResponse(rows[0]);
+  } catch (error) {
+    console.error("Project translation upsert failed:", error);
+    if (error.code === "23505" || error.message?.includes("duplicate key")) {
+      return errorResponse("Slug already in use", 409, error.message);
     }
-
-    return successResponse(data[0] || data);
-  } catch (err) {
-    console.error("Server error:", err);
-    return errorResponse("Internal server error", 500, err.message);
+    return errorResponse("Failed to upsert translation", 500, error.message);
   }
 }

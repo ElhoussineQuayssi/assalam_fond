@@ -1,138 +1,149 @@
 import crypto from "node:crypto";
-import { createAdminClient, createClient } from "@/utils/supabase/client";
-
-const supabase = createClient();
-const supabaseAdmin = createAdminClient();
+import { getDatabase } from "@/lib/db";
+import { getNeonAuth } from "@/lib/auth/server";
 
 export const getAllAdmins = async () => {
-  const { data, error } = await supabase
-    .from("admins")
-    .select("*")
-    .order("created_at", { ascending: false });
-
-  if (error) throw error;
-  return data;
+  const sql = getDatabase();
+  return sql`SELECT * FROM admins ORDER BY created_at DESC`;
 };
 
 export const createInvitation = async (invitationData) => {
-  const { email = null, name, role, created_by } = invitationData;
-
-  // Generate a unique token
+  const {
+    email = null,
+    name = null,
+    role = "admin",
+    created_by,
+  } = invitationData;
+  if (!["admin", "super_admin"].includes(role)) {
+    throw new Error("Invitation role must be admin or super_admin");
+  }
   const token = crypto.randomBytes(32).toString("hex");
-
-  // Insert invitation into database
-  const { data, error } = await supabase
-    .from("invitations")
-    .insert({
-      token,
-      email,
-      name,
-      role,
-      created_by,
-      // expires_at defaults to 7 days
-    })
-    .select()
-    .single();
-
-  if (error) throw error;
-
-  // Return invitation data with link
+  const sql = getDatabase();
+  const [invitation] = await sql`
+    INSERT INTO invitations (token, email, name, role, created_by)
+    VALUES (${token}, ${email}, ${name}, ${role}, ${created_by})
+    RETURNING id, email, name, role, expires_at
+  `;
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
-  const invitationLink = `${siteUrl}/admin/signup?secret=${token}`;
-
   return {
-    id: data.id,
+    ...invitation,
     token,
-    email,
-    name,
-    role,
-    invitationLink,
-    expires_at: data.expires_at,
+    invitationLink: `${siteUrl}/admin/signup?secret=${token}`,
   };
 };
 
 export const validateInvitation = async (token) => {
-  const { data, error } = await supabase
-    .from("invitations")
-    .select("*")
-    .eq("token", token)
-    .eq("used", false)
-    .gt("expires_at", new Date().toISOString())
-    .single();
-
-  if (error || !data) throw new Error("Invalid or expired invitation");
-  return data;
+  const sql = getDatabase();
+  const invitations = await sql`
+    SELECT *
+    FROM invitations
+    WHERE token = ${token}
+      AND used = false
+      AND expires_at > now()
+    LIMIT 1
+  `;
+  if (!invitations[0]) throw new Error("Invalid or expired invitation");
+  return invitations[0];
 };
 
 export const createAdminFromInvitation = async (token, userData) => {
   const invitation = await validateInvitation(token);
+  const email = String(userData.email || "")
+    .trim()
+    .toLowerCase();
+  const password = userData.password;
+  const name = String(userData.name || invitation.name || "").trim();
+  if (!email || typeof password !== "string" || password.length < 8) {
+    throw new Error(
+      "A valid email and password of at least 8 characters are required",
+    );
+  }
+  if (invitation.email && invitation.email.toLowerCase() !== email) {
+    throw new Error(
+      "This invitation is restricted to a different email address",
+    );
+  }
+  if (!name) throw new Error("Name is required");
 
-  const { email, password, ...adminFields } = userData;
+  const sql = getDatabase();
+  const claimed = await sql`
+    UPDATE invitations
+    SET used = true
+    WHERE id = ${invitation.id}
+      AND used = false
+      AND expires_at > now()
+    RETURNING id
+  `;
+  if (!claimed[0]) throw new Error("Invalid or expired invitation");
 
-  // Create user in Supabase Auth
-  const { data: authUser, error: authError } =
-    await supabaseAdmin.auth.admin.createUser({
-      email: email,
-      password: password,
-      email_confirm: true,
-      user_metadata: {
-        full_name: adminFields.name || invitation.name,
-        role: invitation.role,
-      },
-    });
+  let user;
+  try {
+    const result = await getNeonAuth().signUp.email({ email, password, name });
+    if (result.error) {
+      throw new Error(result.error.message || "Neon Auth signup failed");
+    }
+    user = result.data.user;
+  } catch (error) {
+    await sql`UPDATE invitations SET used = false WHERE id = ${invitation.id}`;
+    throw error;
+  }
 
-  if (authError) throw authError;
-
-  // Insert into admins table manually
-  const { data: adminData, error: adminError } = await supabase
-    .from("admins")
-    .insert({
-      id: authUser.user.id,
-      name: adminFields.name || invitation.name,
-      email: email,
-      role: invitation.role,
-    })
-    .select()
-    .single();
-
-  if (adminError) throw adminError;
-
-  // Mark invitation as used
-  await supabase.from("invitations").update({ used: true }).eq("token", token);
-
-  return adminData;
+  try {
+    const [admin] = await sql`
+      INSERT INTO admins (id, name, email, role)
+      VALUES (${user.id}, ${name}, ${email}, ${invitation.role})
+      RETURNING *
+    `;
+    return admin;
+  } catch (error) {
+    throw new Error(
+      `Neon Auth account was created, but the admin record could not be saved: ${error.message}`,
+    );
+  }
 };
 
 export const getAdminById = async (id) => {
-  const { data, error } = await supabase
-    .from("admins")
-    .select("*")
-    .eq("id", id)
-    .single();
-
-  if (error) throw error;
-  if (!data) throw new Error("Admin not found");
-  return data;
+  const sql = getDatabase();
+  const admins = await sql`SELECT * FROM admins WHERE id = ${id} LIMIT 1`;
+  if (!admins[0]) throw new Error("Admin not found");
+  return admins[0];
 };
 
 export const updateAdmin = async (id, updateData) => {
-  // Remove password and status from data as they're not stored in the table
-  const { password, status, ...dataToUpdate } = updateData;
+  const fields = Object.entries(updateData).filter(([field]) =>
+    ["name", "role"].includes(field),
+  );
+  if (
+    fields.some(
+      ([field, value]) =>
+        field === "role" && !["admin", "super_admin"].includes(value),
+    )
+  ) {
+    throw new Error("Admin role must be admin or super_admin");
+  }
+  if (fields.length === 0)
+    throw new Error("No supported admin fields provided");
 
-  const { data, error } = await supabase
-    .from("admins")
-    .update(dataToUpdate)
-    .eq("id", id)
-    .select();
-
-  if (error) throw error;
-  if (!data || data.length === 0) throw new Error("Admin not found");
-  return data[0];
+  const parameters = [];
+  const assignments = fields.map(([field, value]) => {
+    parameters.push(value);
+    return `"${field}" = $${parameters.length}`;
+  });
+  parameters.push(id);
+  const sql = getDatabase();
+  const admins = await sql.query(
+    `UPDATE admins
+     SET ${assignments.join(", ")}
+     WHERE id = $${parameters.length}
+     RETURNING *`,
+    parameters,
+  );
+  if (!admins[0]) throw new Error("Admin not found");
+  return admins[0];
 };
 
 export const deleteAdmin = async (id) => {
-  // Delete the user from Supabase Auth, which will cascade delete from admins table
-  const { error } = await supabaseAdmin.auth.admin.deleteUser(id);
-
-  if (error) throw error;
+  const sql = getDatabase();
+  const admins = await sql`DELETE FROM admins WHERE id = ${id} RETURNING id`;
+  if (!admins[0]) throw new Error("Admin not found");
 };

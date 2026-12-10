@@ -1,6 +1,4 @@
-import { createAdminClient } from "@/utils/supabase/client";
-
-const supabase = createAdminClient();
+import { getDatabase } from "@/lib/db";
 
 export const getAllBlogPosts = async (filters = {}) => {
   const {
@@ -12,92 +10,107 @@ export const getAllBlogPosts = async (filters = {}) => {
     sortBy = "updated_at",
     sortOrder = "desc",
     locale,
+    publishedOnly = false,
+    approvedCommentsOnly = false,
   } = filters;
 
-  console.log("getAllBlogPosts called with filters:", filters);
+  const sql = getDatabase();
+  const searchPattern = `%${search}%`;
+  const statusFilter =
+    publishedOnly || status === "published"
+      ? sql`AND b.status = 'published'`
+      : status !== "all"
+        ? sql`AND b.status = ${status}`
+        : sql``;
+  const categoryFilter =
+    category !== "all" ? sql`AND b.category = ${category}` : sql``;
+  const searchFilter = search
+    ? locale
+      ? sql`AND (
+          b.title ILIKE ${searchPattern}
+          OR b.content ILIKE ${searchPattern}
+          OR b.excerpt ILIKE ${searchPattern}
+          OR EXISTS (
+            SELECT 1
+            FROM blogs_translation search_translation
+            WHERE search_translation.blog_id = b.id
+              AND (
+                search_translation.title ILIKE ${searchPattern}
+                OR search_translation.content ILIKE ${searchPattern}
+                OR search_translation.excerpt ILIKE ${searchPattern}
+              )
+          )
+        )`
+      : sql`AND (
+          b.title ILIKE ${searchPattern}
+          OR b.content ILIKE ${searchPattern}
+          OR b.excerpt ILIKE ${searchPattern}
+        )`
+    : sql``;
+  const translationJoin = locale
+    ? sql`LEFT JOIN blogs_translation bt
+          ON bt.blog_id = b.id AND bt.lang = ${locale}`
+    : sql``;
+  const commentFilter = approvedCommentsOnly
+    ? sql`AND c.status = 'approved'`
+    : sql``;
+  const sortColumns = {
+    created_at: "b.created_at",
+    updated_at: "b.updated_at",
+    published_at: "b.published_at",
+    title: "b.title",
+    category: "b.category",
+    status: "b.status",
+    views: "b.views",
+  };
+  const sortColumn = sortColumns[sortBy] || "b.updated_at";
+  const sortDirection = sortOrder === "asc" ? "ASC" : "DESC";
+  const sortExpression = sql.unsafe(`${sortColumn} ${sortDirection}`);
+  const offset = (page - 1) * limit;
 
-  let query;
-  if (locale) {
-    query = supabase.from("blog_posts").select(
-      `
-      *,
-      comments(*),
-      blogs_translation!left(title, excerpt, content, lang)
-    `,
-      { count: "exact" },
-    );
-  } else {
-    query = supabase
-      .from("blog_posts")
-      .select("*, comments(*)", { count: "exact" });
-  }
-
-  // Apply search filter
-  if (search) {
-    if (locale) {
-      query = query.or(
-        `title.ilike.%${search}%,content.ilike.%${search}%,excerpt.ilike.%${search}%,blogs_translation.title.ilike.%${search}%,blogs_translation.content.ilike.%${search}%,blogs_translation.excerpt.ilike.%${search}%`,
-      );
-    } else {
-      query = query.or(
-        `title.ilike.%${search}%,content.ilike.%${search}%,excerpt.ilike.%${search}%`,
-      );
-    }
-  }
-
-  // Apply status filter
-  if (status !== "all") {
-    query = query.eq("status", status);
-  }
-
-  // Apply category filter
-  if (category !== "all") {
-    query = query.eq("category", category);
-  }
-
-  // Apply sorting
-  const ascending = sortOrder === "asc";
-  query = query.order(sortBy, { ascending });
-
-  // Apply pagination
-  const from = (page - 1) * limit;
-  const to = from + limit - 1;
-  query = query.range(from, to);
-
-  console.log("Executing query:", query);
-
-  const { data, error, count } = await query;
-
-  console.log("Query result:", { data, error, count });
-
-  if (error) throw error;
-
-  let blogs = data;
-  if (locale) {
-    blogs = blogs.map((blog) => {
-      const { blogs_translation, ...rest } = blog;
-      // `blogs_translation` can be an array of translations or a single object depending on the query.
-      // Find the translation that matches the requested locale first, otherwise fall back to the first translation.
-      const translationsArray = Array.isArray(blogs_translation)
-        ? blogs_translation
-        : blogs_translation
-          ? [blogs_translation]
-          : [];
-      const matched =
-        translationsArray.find((t) => t && t.lang === locale) ||
-        translationsArray[0];
-      return {
-        ...rest,
-        title: matched?.title || rest.title,
-        excerpt: matched?.excerpt || rest.excerpt,
-        content: matched?.content || rest.content,
-      };
-    });
-  }
+  const filterSql = sql`${statusFilter} ${categoryFilter} ${searchFilter}`;
+  const [countRow] = await sql`
+    SELECT count(*)::integer AS count
+    FROM blog_posts b
+    WHERE true ${filterSql}
+  `;
+  const blogs = await sql`
+    SELECT
+      b.*,
+      COALESCE(
+        (
+          SELECT json_agg(c ORDER BY c.created_at ASC)
+          FROM comments c
+          WHERE c.post_id = b.id ${commentFilter}
+        ),
+        '[]'::json
+      ) AS comments,
+      bt.title AS translation_title,
+      bt.excerpt AS translation_excerpt,
+      bt.content AS translation_content
+    FROM blog_posts b
+    ${translationJoin}
+    WHERE true ${filterSql}
+    ORDER BY ${sortExpression}
+    LIMIT ${limit} OFFSET ${offset}
+  `;
+  const normalizedBlogs = blogs.map(
+    ({
+      translation_title,
+      translation_excerpt,
+      translation_content,
+      ...blog
+    }) => ({
+      ...blog,
+      title: translation_title || blog.title,
+      excerpt: translation_excerpt || blog.excerpt,
+      content: translation_content || blog.content,
+    }),
+  );
 
   return {
-    blogs,
-    total: count,
+    blogs: normalizedBlogs,
+    total: countRow.count,
     page,
     limit,
   };
@@ -149,13 +162,26 @@ export const createBlogPost = async (blogPostData) => {
   // Initialize views to 0 if not provided
   processedData.views = processedData.views || 0;
 
-  const { data, error } = await supabase
-    .from("blog_posts")
-    .insert([processedData])
-    .select();
-
-  if (error) throw error;
-  const blogPost = data[0];
+  const sql = getDatabase();
+  const [blogPost] = await sql`
+    INSERT INTO blog_posts (
+      title, excerpt, content, slug, category, status, published_at,
+      tags, image, views
+    )
+    VALUES (
+      ${processedData.title || ""},
+      ${processedData.excerpt || ""},
+      ${processedData.content || ""},
+      ${processedData.slug},
+      ${processedData.category},
+      ${processedData.status || "draft"},
+      ${processedData.published_at || null},
+      ${processedData.tags || ""},
+      ${processedData.image || ""},
+      ${processedData.views}
+    )
+    RETURNING *
+  `;
 
   // Save translations
   if (translations.length > 0) {
@@ -164,46 +190,59 @@ export const createBlogPost = async (blogPostData) => {
       blog_id: blogPost.id,
     }));
 
-    const { error: translationError } = await supabase
-      .from("blogs_translation")
-      .insert(translationData);
-
-    if (translationError) throw translationError;
+    await sql`
+      INSERT INTO blogs_translation (blog_id, lang, title, excerpt, content)
+      SELECT blog_id, lang, title, excerpt, content
+      FROM jsonb_to_recordset(${JSON.stringify(translationData)}::jsonb)
+        AS item(blog_id uuid, lang varchar(2), title text, excerpt text, content text)
+    `;
   }
 
   return blogPost;
 };
 
-export const getBlogPostById = async (id) => {
-  const { data, error } = await supabase
-    .from("blog_posts")
-    .select("*, comments(*)")
-    .eq("id", id)
-    .single();
-
-  if (error) throw error;
-  if (!data) throw new Error("Blog post not found");
-  return data;
+export const getBlogPostById = async (id, { publishedOnly = false } = {}) => {
+  const sql = getDatabase();
+  const posts = publishedOnly
+    ? await sql`
+        SELECT b.*,
+          COALESCE(
+            (SELECT json_agg(c ORDER BY c.created_at ASC)
+             FROM comments c
+             WHERE c.post_id = b.id AND c.status = 'approved'),
+            '[]'::json
+          ) AS comments
+        FROM blog_posts b
+        WHERE b.id = ${id} AND b.status = 'published'
+        LIMIT 1
+      `
+    : await sql`
+        SELECT b.*,
+          COALESCE(
+            (SELECT json_agg(c ORDER BY c.created_at ASC)
+             FROM comments c
+             WHERE c.post_id = b.id),
+            '[]'::json
+          ) AS comments
+        FROM blog_posts b
+        WHERE b.id = ${id}
+        LIMIT 1
+      `;
+  if (!posts[0]) throw new Error("Blog post not found");
+  return posts[0];
 };
 
 export const getBlogPostWithTranslations = async (id) => {
   // Get main blog
-  const { data: mainBlog, error: mainError } = await supabase
-    .from("blog_posts")
-    .select("*")
-    .eq("id", id)
-    .single();
-
-  if (mainError) throw mainError;
+  const sql = getDatabase();
+  const mainBlogs =
+    await sql`SELECT * FROM blog_posts WHERE id = ${id} LIMIT 1`;
+  const mainBlog = mainBlogs[0];
   if (!mainBlog) throw new Error("Blog post not found");
 
   // Get translations
-  const { data: translations, error: translationError } = await supabase
-    .from("blogs_translation")
-    .select("*")
-    .eq("blog_id", id);
-
-  if (translationError) throw translationError;
+  const translations =
+    await sql`SELECT * FROM blogs_translation WHERE blog_id = ${id}`;
 
   // Transform to multilingual structure
   const multilingualData = {
@@ -287,34 +326,61 @@ export const updateBlogPost = async (id, updateData) => {
   delete processedData.excerpt_ar;
   delete processedData.content_ar;
 
-  const { data, error } = await supabase
-    .from("blog_posts")
-    .update(processedData)
-    .eq("id", id)
-    .select();
+  const allowedFields = new Set([
+    "title",
+    "excerpt",
+    "content",
+    "slug",
+    "category",
+    "status",
+    "published_at",
+    "tags",
+    "image",
+    "views",
+  ]);
+  const fields = Object.entries(processedData).filter(([field]) =>
+    allowedFields.has(field),
+  );
+  const parameters = [];
+  const assignments = fields.map(([field, value]) => {
+    parameters.push(field === "published_at" && !value ? null : value);
+    return `"${field}" = $${parameters.length}`;
+  });
+  if (assignments.length === 0)
+    throw new Error("No supported blog post fields provided");
+  parameters.push(id);
 
-  if (error) throw error;
-  if (!data || data.length === 0) throw new Error("Blog post not found");
+  const sql = getDatabase();
+  const updatedBlogs = await sql.query(
+    `UPDATE blog_posts
+     SET ${assignments.join(", ")}, updated_at = now()
+     WHERE id = $${parameters.length}
+     RETURNING *`,
+    parameters,
+  );
+  if (!updatedBlogs[0]) throw new Error("Blog post not found");
 
-  const blogPost = data[0];
+  const blogPost = updatedBlogs[0];
 
   // Save/update translations
   if (translations.length > 0) {
     for (const translation of translations) {
-      const { error: translationError } = await supabase
-        .from("blogs_translation")
-        .upsert(
-          {
-            blog_id: id,
-            lang: translation.lang,
-            title: translation.title,
-            excerpt: translation.excerpt,
-            content: translation.content,
-          },
-          { onConflict: ["blog_id", "lang"] },
-        );
-
-      if (translationError) throw translationError;
+      await sql`
+        INSERT INTO blogs_translation (blog_id, lang, title, excerpt, content)
+        VALUES (
+          ${id},
+          ${translation.lang},
+          ${translation.title || null},
+          ${translation.excerpt || null},
+          ${translation.content || null}
+        )
+        ON CONFLICT (blog_id, lang)
+        DO UPDATE SET
+          title = EXCLUDED.title,
+          excerpt = EXCLUDED.excerpt,
+          content = EXCLUDED.content,
+          updated_at = now()
+      `;
     }
   }
 
@@ -322,9 +388,8 @@ export const updateBlogPost = async (id, updateData) => {
 };
 
 export const deleteBlogPost = async (id) => {
-  const { error } = await supabase.from("blog_posts").delete().eq("id", id);
-
-  if (error) throw error;
+  const sql = getDatabase();
+  await sql`DELETE FROM blog_posts WHERE id = ${id}`;
 };
 
 export const saveBlogTranslations = async (blogId, translationData) => {
@@ -355,11 +420,25 @@ export const saveBlogTranslations = async (blogId, translationData) => {
 
   // Save translations to database
   if (translations.length > 0) {
-    const { error } = await supabase
-      .from("blogs_translation")
-      .upsert(translations, { onConflict: ["blog_id", "lang"] });
-
-    if (error) throw error;
+    const sql = getDatabase();
+    for (const translation of translations) {
+      await sql`
+        INSERT INTO blogs_translation (blog_id, lang, title, excerpt, content)
+        VALUES (
+          ${translation.blog_id},
+          ${translation.lang},
+          ${translation.title},
+          ${translation.excerpt},
+          ${translation.content}
+        )
+        ON CONFLICT (blog_id, lang)
+        DO UPDATE SET
+          title = EXCLUDED.title,
+          excerpt = EXCLUDED.excerpt,
+          content = EXCLUDED.content,
+          updated_at = now()
+      `;
+    }
   }
 
   return { message: "Translations saved successfully" };

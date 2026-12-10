@@ -3,6 +3,7 @@ import {
   getSiteConfig,
   updateSiteConfig,
 } from "@/controllers/siteConfigController";
+import { requireAdminAuth } from "@/lib/auth";
 
 export async function GET() {
   try {
@@ -14,6 +15,11 @@ export async function GET() {
 }
 
 export async function PUT(request) {
+  const auth = await requireAdminAuth(request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const body = await request.json();
     const data = await updateSiteConfig(body);

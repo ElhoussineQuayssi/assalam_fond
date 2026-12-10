@@ -3,11 +3,14 @@ import {
   getBlogPostWithTranslations,
   saveBlogTranslations,
 } from "@/controllers/blogPostsController";
-import { createAdminClient } from "@/utils/supabase/client";
+import { requireAdminAuth } from "@/lib/auth";
 
-const supabase = createAdminClient();
+export async function GET(request, { params }) {
+  const auth = await requireAdminAuth(request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
 
-export async function GET(_request, { params }) {
   try {
     const { id } = await params;
     const data = await getBlogPostWithTranslations(id);
@@ -20,24 +23,15 @@ export async function GET(_request, { params }) {
 }
 
 export async function PUT(request, { params }) {
+  const auth = await requireAdminAuth(request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const { id } = await params;
     const body = await request.json();
-
-    // Validate that blog post exists
-    const { data: blogPost, error: blogError } = await supabase
-      .from("blog_posts")
-      .select("id")
-      .eq("id", id)
-      .single();
-
-    if (blogError || !blogPost) {
-      return NextResponse.json(
-        { error: "Blog post not found" },
-        { status: 404 },
-      );
-    }
-
+    await getBlogPostWithTranslations(id);
     const data = await saveBlogTranslations(id, body);
     return NextResponse.json(data);
   } catch (error) {

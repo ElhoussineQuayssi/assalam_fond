@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDashboardMetrics } from "@/controllers/dashboardController";
+import { requireAdminAuth } from "@/lib/auth";
 
 // Standardized error response format
 const errorResponse = (message, status = 400, details = null) => {
@@ -26,7 +27,12 @@ const successResponse = (data, status = 200) => {
   );
 };
 
-export async function GET() {
+export async function GET(request) {
+  const auth = await requireAdminAuth(request);
+  if (auth.error) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     console.log("GET /api/dashboard/metrics called");
     const data = await getDashboardMetrics();

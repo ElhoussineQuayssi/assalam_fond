@@ -3,10 +3,12 @@ import {
   createComment,
   getAllComments,
 } from "@/controllers/commentsController";
+import { getAdminSession } from "@/lib/auth";
 
 export async function GET() {
   try {
-    const data = await getAllComments();
+    const admin = await getAdminSession();
+    const data = await getAllComments({ publicOnly: !admin });
     return NextResponse.json(data);
   } catch (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });

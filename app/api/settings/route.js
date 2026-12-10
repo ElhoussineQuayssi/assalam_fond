@@ -10,22 +10,29 @@ import {
 import { requireAdminAuth } from "@/lib/auth";
 
 export async function GET(request) {
+  const { searchParams } = new URL(request.url);
+  if (searchParams.get("public") !== "true") {
+    const auth = await requireAdminAuth(request);
+    if (auth.error) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+  }
+
   try {
-    const { searchParams } = new URL(request.url);
     const key = searchParams.get("key");
     const category = searchParams.get("category");
     const grouped = searchParams.get("grouped");
     const publicOnly = searchParams.get("public");
 
-    // Get a specific setting by key
-    if (key) {
-      const data = await getSetting(key);
-      return NextResponse.json({ success: true, data });
-    }
-
     // Get public settings only
     if (publicOnly === "true") {
       const data = await getPublicSettings();
+      return NextResponse.json({ success: true, data });
+    }
+
+    // Get a specific setting by key
+    if (key) {
+      const data = await getSetting(key);
       return NextResponse.json({ success: true, data });
     }
 

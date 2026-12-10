@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
+import { resolveImageUrls } from "@/utils/cloudinary/mapping";
 
 export function useBlogData() {
   const [blogs, setBlogs] = useState([]);
@@ -64,7 +65,7 @@ export function useBlogData() {
       const data = await response.json();
       console.log("Received data:", data);
 
-      setBlogs(data.blogs || []);
+      setBlogs(resolveImageUrls(data.blogs || []));
       setBlogTotal(data.total || 0);
     } catch (error) {
       console.error("Error in fetchBlogs:", error);
@@ -97,7 +98,7 @@ export function useBlogData() {
         const multilingualData = await response.json();
         console.log("Multilingual data loaded:", multilingualData);
         console.log("Multilingual category:", multilingualData.category);
-        setBlogFormData(multilingualData);
+        setBlogFormData(resolveImageUrls(multilingualData));
       } catch (error) {
         console.error("Error loading blog with translations:", error);
         // Fallback to basic blog data with multilingual structure
@@ -109,7 +110,7 @@ export function useBlogData() {
             ? new Date(blog.published_at).toISOString().split("T")[0]
             : "",
           tags: blog.tags || "",
-          image: blog.image || "",
+          image: resolveImageUrls(blog.image || ""),
           title: {
             fr: blog.title || "",
             en: blog.title_en || "",

@@ -164,7 +164,7 @@ const CommitmentVisionSection = () => {
               className="bg-white rounded-[3rem] p-4 shadow-sm border border-slate-100 aspect-square flex items-center justify-center overflow-hidden"
             >
               <Image
-                src="https://hpymvpexiunftdgeobiw.supabase.co/storage/v1/object/public/projects/Centre/IDC08872.JPG"
+                src="https://res.cloudinary.com/t89dprcd/image/upload/v1796899643/projets/1700000000000-centre-himaya/IDC08872.jpg"
                 fill
                 className="object-cover rounded-[2.5rem] opacity-90"
                 alt="Impact"

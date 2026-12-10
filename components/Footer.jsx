@@ -76,9 +76,9 @@ export default function Footer() {
             <Link href="/" className="flex items-center gap-2 mb-4">
               {(() => {
                 const logos = {
-                  fr: "https://hpymvpexiunftdgeobiw.supabase.co/storage/v1/object/public/Assalam/fondation%20francais.png",
-                  ar: "https://hpymvpexiunftdgeobiw.supabase.co/storage/v1/object/public/Assalam/fondation%20arabe.png",
-                  en: "https://hpymvpexiunftdgeobiw.supabase.co/storage/v1/object/public/Assalam/fondation%20anglais.png",
+                  fr: "https://res.cloudinary.com/t89dprcd/image/upload/v1796899626/assalam/logo_fr.png",
+                  ar: "https://res.cloudinary.com/t89dprcd/image/upload/v1796899624/assalam/logo_ar.png",
+                  en: "https://res.cloudinary.com/t89dprcd/image/upload/v1796899623/assalam/logo_an.png",
                 };
                 const logoUrl = logos[locale];
                 return logoUrl ? (
